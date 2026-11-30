@@ -1,12 +1,14 @@
 import { decodeRelayServerMessage, type RelayServerMessage } from '#common/relay/relay';
 import { RELAY_PROTOCOL_VERSION, RelayCloseCode, RelayErrorCode } from '#common/relay/relay.constants';
 import { randomBytes } from 'node:crypto';
+import { connect as connectTcp, type Socket } from 'node:net';
 import { Result } from 'effect';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { DEFAULT_ALLOWED_ORIGINS } from './config';
 import { parseAllowedOrigins } from './origins';
-import { RATE_LIMIT_CLOSE_CODE, REPLACED_CLOSE_CODE, startRelayServer, type RelayServer } from './server';
+import { RATE_LIMIT_CLOSE_CODE, REPLACED_CLOSE_CODE, startRelayServer } from './server';
+import type { RelayServer } from './types';
 
 const ALLOWED_ORIGIN = 'https://orfarchiv.news';
 
@@ -80,6 +82,28 @@ async function eventually(assertion: () => Promise<void> | void) {
   await vi.waitFor(assertion, { timeout: 2000, interval: 10 });
 }
 
+function rawRequest(server: RelayServer, head: string): Promise<{ socket: Socket; response: Promise<string> }> {
+  return new Promise((resolve, reject) => {
+    const socket = connectTcp(server.port, '127.0.0.1', () => {
+      socket.write(`${head}\r\n\r\n`);
+      resolve({ socket, response: new Promise((done) => socket.once('data', (data) => done(data.toString()))) });
+    });
+    socket.once('error', reject);
+  });
+}
+
+function rawUpgradeHead(path: string) {
+  return [
+    `GET ${path} HTTP/1.1`,
+    'Host: 127.0.0.1',
+    'Connection: Upgrade',
+    'Upgrade: websocket',
+    'Sec-WebSocket-Version: 13',
+    `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}`,
+    `Origin: ${ALLOWED_ORIGIN}`,
+  ].join('\r\n');
+}
+
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const;
 
 describe('relay server', () => {
@@ -136,6 +160,16 @@ describe('relay server', () => {
         socket.once('unexpected-response', (_request, response) => resolve(response.statusCode)),
       );
       expect(status).toBe(404);
+    });
+
+    it.each([
+      ['a request', 'GET //[ HTTP/1.1\r\nHost: 127.0.0.1'],
+      ['an upgrade', rawUpgradeHead('//[')],
+    ])('responds 400 to %s with an unparsable target and keeps running', async (_label, head) => {
+      const { socket, response } = await rawRequest(server, head);
+      expect(await response).toMatch(/^HTTP\/1\.1 400 /);
+      socket.destroy();
+      expect((await health(server)).status).toBe(200);
     });
   });
 
@@ -234,10 +268,10 @@ describe('relay server', () => {
       expect(client.socket.readyState).toBe(WebSocket.OPEN);
     });
 
-    it('answers InvalidMessage for a binary frame', async () => {
+    it('decodes a binary frame like a text frame', async () => {
       const client = await track(connect(server));
       client.socket.send(Buffer.from(JSON.stringify({ type: 'send', to: peerId(), payload: '' })), { binary: true });
-      expect(await client.next()).toEqual({ type: 'error', code: RelayErrorCode.InvalidMessage });
+      expect(await client.next()).toEqual({ type: 'error', code: RelayErrorCode.NotJoined });
     });
 
     it('answers InvalidMessage for a second join on the same socket', async () => {
@@ -339,6 +373,40 @@ describe('relay server', () => {
     });
   });
 
+  it('terminates a receiver whose pending output exceeds the budget', async () => {
+    const buffered = await startRelayServer({
+      port: 0,
+      host: '127.0.0.1',
+      maxConnections: 10,
+      allowedOrigins: [ALLOWED_ORIGIN],
+      maxBufferedBytes: 256 * 1024,
+      messagesPerSecond: 10_000,
+    });
+    try {
+      const room = roomId();
+      const a = await join(buffered, room);
+      const b = await join(buffered, room);
+      await a.client.next();
+      b.client.socket.pause();
+      const payload = 'a'.repeat(64 * 1024 - 100);
+
+      await vi.waitFor(
+        () => {
+          for (let i = 0; i < 20; i++) {
+            sendJson(a.client, { type: 'send', to: b.id, payload });
+          }
+          expect(buffered.stats().connections).toBe(1);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(a.client.socket.readyState).toBe(WebSocket.OPEN);
+      a.client.socket.terminate();
+      b.client.socket.terminate();
+    } finally {
+      await buffered.close();
+    }
+  });
+
   it('answers RateLimited over the limit and closes over 3x the limit', async () => {
     const limited = await startRelayServer({
       port: 0,
@@ -392,6 +460,25 @@ describe('relay server', () => {
       await capped.close();
     }
   });
+
+  it('tears down a rejected socket that never answers the close frame', async () => {
+    const capped = await startRelayServer({
+      port: 0,
+      host: '127.0.0.1',
+      maxConnections: 1,
+      allowedOrigins: [ALLOWED_ORIGIN],
+    });
+    try {
+      const a = await connect(capped);
+      const { socket } = await rawRequest(capped, rawUpgradeHead('/ws'));
+      const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
+      socket.on('error', () => {});
+      await closed;
+      a.socket.terminate();
+    } finally {
+      await capped.close();
+    }
+  }, 3000);
 
   it('closes dead sockets after a missed ping', async () => {
     const pinging = await startRelayServer({

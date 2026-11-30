@@ -55,6 +55,8 @@ jobs:
       pull-requests: write
     outputs:
       published: ${{ steps.semantic-release.outputs.published }}
+      tag: ${{ steps.semantic-release.outputs.tag }}
+      version: ${{ steps.semantic-release.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -94,22 +96,18 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'push' && needs.release.outputs.published == 'true' }}
     needs: [release]
+    concurrency:
+      group: image
+      cancel-in-progress: false
     permissions:
       packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
-          ref: main
-          fetch-depth: 0
+          ref: ${{ needs.release.outputs.tag }}
           submodules: recursive
-      - name: Set version
-        run: echo "APP_VERSION=$(git describe --tags --abbrev=0 | sed -r 's/^v(.*)$/\1/')" >> "$GITHUB_OUTPUT"
-        id: set-version
-      - name: Checkout version
-        run: |
-          git checkout v${{ steps.set-version.outputs.APP_VERSION }}
-          git submodule update --init --recursive
+          persist-credentials: false
       - name: Setup QEMU
         uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
       - name: Setup Buildx
@@ -127,6 +125,6 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/robin-w151/orfarchiv-relay:latest,ghcr.io/robin-w151/orfarchiv-relay:${{ steps.set-version.outputs.APP_VERSION }}
+          tags: ghcr.io/robin-w151/orfarchiv-relay:latest,ghcr.io/robin-w151/orfarchiv-relay:${{ needs.release.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

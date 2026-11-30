@@ -17,49 +17,23 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { createOriginMatcher } from './origins';
 import { RateLimitResult, TokenBucket } from './rateLimit';
 import { Rooms } from './rooms';
+import type { Peer, RelayServer, RelayServerOptions, RelayStats } from './types';
 
 export const RATE_LIMIT_CLOSE_CODE = 1008;
 export const REPLACED_CLOSE_CODE = 1000;
 export const SHUTDOWN_CLOSE_CODE = 1001;
 
+export const DEFAULT_MAX_BUFFERED_BYTES = 1_048_576;
+
 const SHUTDOWN_GRACE_MS = 1000;
-
-export interface RelayServerOptions {
-  readonly port: number;
-  readonly host?: string;
-  readonly maxConnections: number;
-  readonly allowedOrigins: ReadonlyArray<string>;
-  readonly maxPeersPerRoom?: number;
-  readonly maxMessageBytes?: number;
-  readonly messagesPerSecond?: number;
-  readonly joinTimeoutMs?: number;
-  readonly pingIntervalMs?: number;
-}
-
-export interface RelayStats {
-  readonly rooms: number;
-  readonly connections: number;
-}
-
-export interface RelayServer {
-  readonly port: number;
-  stats(): RelayStats;
-  close(): Promise<void>;
-}
-
-interface Peer {
-  readonly socket: WebSocket;
-  readonly bucket: TokenBucket;
-  alive: boolean;
-  joined: { readonly room: string; readonly peerId: string } | undefined;
-  joinTimer: NodeJS.Timeout | undefined;
-}
+const REJECTED_CLOSE_TIMEOUT_MS = 1000;
 
 export function startRelayServer(options: RelayServerOptions): Promise<RelayServer> {
   const maxPeersPerRoom = options.maxPeersPerRoom ?? RELAY_MAX_PEERS_PER_ROOM;
   const messagesPerSecond = options.messagesPerSecond ?? RELAY_RATE_LIMIT_MESSAGES_PER_SECOND;
   const joinTimeoutMs = options.joinTimeoutMs ?? RELAY_JOIN_TIMEOUT_MS;
   const pingIntervalMs = options.pingIntervalMs ?? RELAY_PING_INTERVAL_MS;
+  const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
   const isOriginAllowed = createOriginMatcher(options.allowedOrigins);
 
   const rooms = new Rooms<Peer>(maxPeersPerRoom);
@@ -75,7 +49,13 @@ export function startRelayServer(options: RelayServerOptions): Promise<RelayServ
   }
 
   function handleRequest(request: IncomingMessage, response: ServerResponse) {
-    if ((request.method === 'GET' || request.method === 'HEAD') && pathname(request) === '/health') {
+    const path = pathname(request);
+    if (path === undefined) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ status: 'bad request' }));
+      return;
+    }
+    if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
       response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       response.end(JSON.stringify({ status: 'ok', ...stats() }));
       return;
@@ -86,7 +66,12 @@ export function startRelayServer(options: RelayServerOptions): Promise<RelayServ
 
   function handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
     socket.on('error', () => socket.destroy());
-    if (pathname(request) !== '/ws') {
+    const path = pathname(request);
+    if (path === undefined) {
+      rejectUpgrade(socket, 400, 'Bad Request');
+      return;
+    }
+    if (path !== '/ws') {
       rejectUpgrade(socket, 404, 'Not Found');
       return;
     }
@@ -100,6 +85,8 @@ export function startRelayServer(options: RelayServerOptions): Promise<RelayServ
       if (peers.size >= options.maxConnections) {
         ws.on('error', () => {});
         ws.close(RelayCloseCode.ServerFull);
+        const teardown = setTimeout(() => ws.terminate(), REJECTED_CLOSE_TIMEOUT_MS);
+        ws.once('close', () => clearTimeout(teardown));
         return;
       }
       handleConnection(ws);
@@ -121,11 +108,11 @@ export function startRelayServer(options: RelayServerOptions): Promise<RelayServ
     socket.on('pong', () => {
       peer.alive = true;
     });
-    socket.on('message', (data, isBinary) => handleMessage(peer, data, isBinary));
+    socket.on('message', (data) => handleMessage(peer, data));
     socket.on('close', () => handleClose(peer));
   }
 
-  function handleMessage(peer: Peer, data: RawData, isBinary: boolean) {
+  function handleMessage(peer: Peer, data: RawData) {
     if (peer.socket.readyState !== WebSocket.OPEN) {
       return;
     }
@@ -140,8 +127,8 @@ export function startRelayServer(options: RelayServerOptions): Promise<RelayServ
       return;
     }
 
-    const decoded = isBinary ? undefined : decodeRelayClientMessage(rawDataToString(data));
-    if (decoded === undefined || Result.isFailure(decoded)) {
+    const decoded = decodeRelayClientMessage(rawDataToString(data));
+    if (Result.isFailure(decoded)) {
       sendError(peer, RelayErrorCode.InvalidMessage);
       return;
     }
@@ -217,9 +204,15 @@ export function startRelayServer(options: RelayServerOptions): Promise<RelayServ
   }
 
   function send(peer: Peer, message: RelayServerMessage) {
-    if (peer.socket.readyState === WebSocket.OPEN) {
-      peer.socket.send(encodeRelayServerMessage(message));
+    if (peer.socket.readyState !== WebSocket.OPEN) {
+      return;
     }
+    const data = encodeRelayServerMessage(message);
+    if (peer.socket.bufferedAmount + Buffer.byteLength(data) > maxBufferedBytes) {
+      peer.socket.terminate();
+      return;
+    }
+    peer.socket.send(data);
   }
 
   const pingTimer = setInterval(() => {
@@ -274,8 +267,8 @@ export function startRelayServer(options: RelayServerOptions): Promise<RelayServ
   });
 }
 
-function pathname(request: IncomingMessage): string {
-  return new URL(request.url ?? '/', 'http://relay').pathname;
+function pathname(request: IncomingMessage): string | undefined {
+  return URL.parse(request.url ?? '/', 'http://relay')?.pathname;
 }
 
 function rejectUpgrade(socket: Duplex, status: number, reason: string) {

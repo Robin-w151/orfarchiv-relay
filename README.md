@@ -22,8 +22,8 @@ messages to each other. The wire protocol lives in [orfarchiv-shared](https://gi
 - Nothing is persisted: rooms only exist in memory and are dropped on restart.
 - The relay only sees room IDs, peer IDs, ciphertext, IP addresses and timing. It never logs IDs, payloads or IP
   addresses, only start/stop, counts and errors.
-- Messages are only forwarded to peers in the same room. Frame size, peers per room, message rate and the total number
-  of connections are limited.
+- Messages are only forwarded to peers in the same room. Frame size, peers per room, message rate, pending output per
+  receiver and the total number of connections are limited.
 - Upgrades with an `Origin` header that is not on the allow-list are refused with 403. This stops other websites, not
   scripts, which can fake or omit the header.
 
@@ -32,7 +32,7 @@ messages to each other. The wire protocol lives in [orfarchiv-shared](https://gi
 ```sh
 git submodule update --init --recursive
 npm install
-PORT=3004 RELAY_ALLOWED_ORIGINS=http://localhost:3001 npm start
+PORT=3004 RELAY_ALLOWED_ORIGINS=http://localhost:3001 npm start  # rebuilds and restarts on changes
 npm run lint
 npm run test
 ```

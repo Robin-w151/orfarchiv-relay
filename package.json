@@ -7,7 +7,7 @@
     "#common/*": "./src/shared/common/src/*.ts"
   },
   "scripts": {
-    "start": "vite build && node dist/relay.js",
+    "start": "vite build && (vite build --watch & node --watch dist/relay.js)",
     "build": "vite build",
     "lint": "prettier --check . && eslint . && tsc --noEmit",
     "test": "vitest run",
@@ -15,6 +15,7 @@
     "prepare": "husky"
   },
   "dependencies": {
+    "@effect/platform-node": "4.1.1",
     "effect": "4.1.1",
     "ws": "8.23.0"
   },
@@ -44,7 +45,12 @@
   "overrides": {
     "conventional-changelog-conventionalcommits": ">=8.0.0",
     "conventional-changelog-writer": ">=9.0.0",
-    "glob": ">=10.5.0"
+    "glob": ">=10.5.0",
+    "@effect/platform-node-shared": "4.1.1",
+    "@effect/platform-node": {
+      "undici": "8.12.2",
+      "redis": "6.2.1"
+    }
   },
   "engines": {
     "node": "24.x"

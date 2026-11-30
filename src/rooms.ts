@@ -1,7 +1,7 @@
-export type JoinResult<S> = { readonly type: 'joined'; readonly replaced: S | undefined } | { readonly type: 'full' };
+import type { JoinResult } from './types';
 
-export class Rooms<S> {
-  private readonly rooms = new Map<string, Map<string, S>>();
+export class Rooms<TMember> {
+  private readonly rooms = new Map<string, Map<string, TMember>>();
 
   constructor(private readonly maxPeersPerRoom: number) {}
 
@@ -9,21 +9,21 @@ export class Rooms<S> {
     return this.rooms.size;
   }
 
-  join(roomId: string, peerId: string, socket: S): JoinResult<S> {
-    const room = this.rooms.get(roomId) ?? new Map<string, S>();
+  join(roomId: string, peerId: string, member: TMember): JoinResult<TMember> {
+    const room = this.rooms.get(roomId) ?? new Map<string, TMember>();
     const replaced = room.get(peerId);
     if (replaced === undefined && room.size >= this.maxPeersPerRoom) {
       return { type: 'full' };
     }
 
-    room.set(peerId, socket);
+    room.set(peerId, member);
     this.rooms.set(roomId, room);
     return { type: 'joined', replaced };
   }
 
-  leave(roomId: string, peerId: string, socket: S): boolean {
+  leave(roomId: string, peerId: string, member: TMember): boolean {
     const room = this.rooms.get(roomId);
-    if (room?.get(peerId) !== socket) {
+    if (room?.get(peerId) !== member) {
       return false;
     }
 
@@ -34,11 +34,11 @@ export class Rooms<S> {
     return true;
   }
 
-  route(roomId: string, to: string): S | undefined {
+  route(roomId: string, to: string): TMember | undefined {
     return this.rooms.get(roomId)?.get(to);
   }
 
-  members(roomId: string): ReadonlyArray<readonly [string, S]> {
+  members(roomId: string): ReadonlyArray<readonly [string, TMember]> {
     return [...(this.rooms.get(roomId) ?? [])];
   }
 }

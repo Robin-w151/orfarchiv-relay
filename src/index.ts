@@ -1,10 +1,11 @@
-import { Data, Effect, Runtime, Schedule } from 'effect';
+import { NodeRuntime } from '@effect/platform-node';
+import { Effect, Runtime, Schedule } from 'effect';
 import { relayConfig } from './config';
+import { RelayStartError } from './errors';
 import { startRelayServer } from './server';
 
 const STATS_INTERVAL = '5 minutes';
-
-class RelayStartError extends Data.TaggedError('RelayStartError')<{ message: string; cause: unknown }> {}
+const INTERRUPTED_EXIT_CODE = 130;
 
 const program = Effect.gen(function* () {
   const config = yield* relayConfig;
@@ -33,15 +34,9 @@ const program = Effect.gen(function* () {
   return yield* Effect.never;
 }).pipe(Effect.scoped);
 
-const runMain = Runtime.makeRunMain(({ fiber, teardown }) => {
-  const interrupt = () => fiber.interruptUnsafe();
-  process.once('SIGTERM', interrupt);
-  process.once('SIGINT', interrupt);
-  fiber.addObserver((exit) => {
-    process.off('SIGTERM', interrupt);
-    process.off('SIGINT', interrupt);
-    teardown(exit, (code) => process.exit(code === 130 ? 0 : code));
-  });
-});
-
-runMain(program);
+program.pipe(
+  NodeRuntime.runMain({
+    teardown: (exit, onExit) =>
+      Runtime.defaultTeardown(exit, (code) => onExit(code === INTERRUPTED_EXIT_CODE ? 0 : code)),
+  }),
+);

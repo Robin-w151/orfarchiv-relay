@@ -51,6 +51,17 @@ describe('createOriginMatcher', () => {
     expect(isAllowed(origin)).toBe(allowed);
   });
 
+  it.each([
+    { entry: 'https://orfarchiv.news:443', origin: 'https://orfarchiv.news', allowed: true },
+    { entry: 'http://localhost:80', origin: 'http://localhost', allowed: true },
+    { entry: 'https://orfarchiv-*-x.vercel.app:443', origin: 'https://orfarchiv-a-x.vercel.app', allowed: true },
+    { entry: 'https://orfarchiv.news:8443', origin: 'https://orfarchiv.news:8443', allowed: true },
+    { entry: 'https://orfarchiv.news:8443', origin: 'https://orfarchiv.news', allowed: false },
+    { entry: 'http://orfarchiv.news:443', origin: 'http://orfarchiv.news', allowed: false },
+  ])('matches $origin against $entry: $allowed', ({ entry, origin, allowed }) => {
+    expect(createOriginMatcher([entry])(origin)).toBe(allowed);
+  });
+
   it('allows nothing for an empty list', () => {
     expect(createOriginMatcher([])('https://orfarchiv.news')).toBe(false);
   });
